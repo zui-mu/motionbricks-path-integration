@@ -1,0 +1,4 @@
+numpy>=1.26
+Pillow>=10.0
+usd-core>=25.5
+mapbox-earcut>=2.0

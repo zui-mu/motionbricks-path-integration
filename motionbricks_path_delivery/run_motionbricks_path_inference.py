@@ -27,12 +27,7 @@ from planner_control_bridge import ClosedLoopPathController
 
 FPS = 30
 CONTROL_FRAMES = 8
-DEFAULT_REPO = Path(
-    os.environ.get(
-        "MOTIONBRICKS_REPO",
-        r"C:\Users\zuimu\Documents\motionbricks\GR00T-WholeBodyControl-win\GR00T-WholeBodyControl",
-    )
-)
+DEFAULT_REPO = os.environ.get("MOTIONBRICKS_REPO")
 
 
 def parse_args() -> argparse.Namespace:
@@ -41,7 +36,14 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--paths", required=True, help="Path planner paths.json file")
     parser.add_argument("--agent", default="0", help="Agent id (for example A) or zero-based index")
-    parser.add_argument("--repo", default=str(DEFAULT_REPO), help="GR00T-WholeBodyControl repository")
+    parser.add_argument(
+        "--repo",
+        default=DEFAULT_REPO,
+        help=(
+            "GR00T-WholeBodyControl repository. If omitted, MOTIONBRICKS_REPO "
+            "must be set in the environment."
+        ),
+    )
     parser.add_argument("--output", default="motionbricks_path_output.npz", help="Output NPZ path")
     parser.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
     parser.add_argument(
@@ -1731,6 +1733,10 @@ def _apply_lightweight_foot_planting(
 
 def main() -> None:
     args = parse_args()
+    if not args.repo:
+        raise SystemExit(
+            "MotionBricks repository is required: pass --repo PATH or set MOTIONBRICKS_REPO."
+        )
     repo = Path(args.repo).expanduser().resolve()
     paths_file = Path(args.paths).expanduser().resolve()
     output = Path(args.output).expanduser().resolve()

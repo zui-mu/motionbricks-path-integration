@@ -1,11 +1,12 @@
 param(
     [string]$PathsJson = "",
-    [string]$Agent = "A"
+    [string]$Agent = "A",
+    [string]$Repo = $env:MOTIONBRICKS_REPO,
+    [string]$PythonExe = "python"
 )
 
 $ErrorActionPreference = "Stop"
 
-$PythonExe = "C:\Users\zuimu\Documents\motionbricks\win_miniforge\envs\motionbricks-win\python.exe"
 $OutputFile = Join-Path $PSScriptRoot "output\agent_A_3s_from_e_drive.npz"
 
 if ([string]::IsNullOrWhiteSpace($PathsJson)) {
@@ -19,7 +20,15 @@ if ([string]::IsNullOrWhiteSpace($PathsJson)) {
 }
 
 if (-not (Test-Path -LiteralPath $PythonExe)) {
-    throw "MotionBricks Windows Python was not found: $PythonExe"
+    if ($PythonExe -ne "python") {
+        throw "MotionBricks Python was not found: $PythonExe"
+    }
+    if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+        throw "Python was not found. Pass -PythonExe PATH or activate the project environment."
+    }
+}
+if ([string]::IsNullOrWhiteSpace($Repo) -or -not (Test-Path -LiteralPath $Repo)) {
+    throw "Official MotionBricks repository was not found. Pass -Repo PATH or set MOTIONBRICKS_REPO."
 }
 if ([string]::IsNullOrWhiteSpace($PathsJson) -or -not (Test-Path -LiteralPath $PathsJson)) {
     throw "Example paths.json was not found: $PathsJson"
@@ -29,6 +38,7 @@ Set-Location -LiteralPath $PSScriptRoot
 & $PythonExe .\run_motionbricks_path_inference.py `
     --paths $PathsJson `
     --agent $Agent `
+    --repo $Repo `
     --max-seconds 3 `
     --output $OutputFile
 
