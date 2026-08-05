@@ -54,3 +54,25 @@ git push -u origin feature/short-description
 
 Merge changes into `main` through a GitHub Pull Request. Do not commit model
 weights, local absolute paths, generated animations or private scene files.
+
+The established default is `offline_iterative`. An experimental synchronized
+controller is available through `--runtime-mode realtime_tick`; it updates all
+agent controls on one 30 FPS simulation clock while preserving independent
+official MotionBricks contexts. This describes the control architecture, not a
+guarantee that every multi-agent GPU workload runs faster than wall-clock time.
+
+Run the synchronized controller through the established multi-agent entry point:
+
+```powershell
+python motionbricks_path_delivery/run_motionbricks_multi_agent.py `
+  --runtime-mode realtime_tick `
+  --paths path/to/paths.json `
+  --output-dir path/to/output `
+  --repo path/to/GR00T-WholeBodyControl `
+  --device cuda
+```
+
+The tick supervisor reserves predicted conflict zones and smoothly slows the
+yielding agent. It does not edit generated poses, roots or headings. Always
+inspect the generated safety report: the controller cannot repair a planner
+route whose static corridor is already narrower than the required body radius.

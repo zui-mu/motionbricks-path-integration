@@ -27,11 +27,26 @@ from multi_agent_safety import analyze_multi_agent_safety, save_safety_report
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--runtime-mode",
+        choices=["offline_iterative", "realtime_tick"],
+        default="offline_iterative",
+        help=(
+            "offline_iterative preserves the established baseline. realtime_tick "
+            "runs all MotionBricks contexts in one synchronized game-style loop."
+        ),
+    )
     parser.add_argument("--paths", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     parser.add_argument("--path-scale", type=float, default=1.0)
+    parser.add_argument(
+        "--max-seconds",
+        type=float,
+        default=None,
+        help="Optional short-run duration. Currently used by realtime_tick mode.",
+    )
     parser.add_argument("--max-arrival-extension-seconds", type=float, default=8.0)
     parser.add_argument(
         "--post-idle-seconds",
@@ -416,6 +431,8 @@ def _run_agent(
         command.append("--foot-planting")
     if args.no_specific_target:
         command.append("--no-specific-target")
+    if args.max_seconds is not None:
+        command.extend(["--max-seconds", str(args.max_seconds)])
     if args.open_loop_time_control:
         command.append("--open-loop-time-control")
     if not args.safety_aware_smoothing:
@@ -518,8 +535,91 @@ def _effective_start_lag(args: argparse.Namespace, delay_seconds: float) -> floa
     return max(float(delay_seconds), 0.0)
 
 
+def _run_realtime_tick(args: argparse.Namespace) -> None:
+    runner = Path(__file__).with_name("run_motionbricks_realtime_tick.py")
+    command = [
+        sys.executable,
+        str(runner),
+        "--paths",
+        str(Path(args.paths).expanduser().resolve()),
+        "--output-dir",
+        str(Path(args.output_dir).expanduser().resolve()),
+        "--repo",
+        str(Path(args.repo).expanduser().resolve()),
+        "--device",
+        args.device,
+        "--path-scale",
+        str(args.path_scale),
+        "--motion-time-scale",
+        str(args.motion_time_scale),
+        "--post-idle-seconds",
+        str(args.post_idle_seconds),
+        "--max-arrival-extension-seconds",
+        str(args.max_arrival_extension_seconds),
+        "--seed",
+        str(args.seed),
+        "--lookahead-seconds",
+        str(args.lookahead_seconds),
+        "--min-lookahead-meters",
+        str(args.min_lookahead_meters),
+        "--max-lookahead-meters",
+        str(args.max_lookahead_meters),
+        "--position-gain",
+        str(args.position_gain),
+        "--max-position-gain",
+        str(args.max_position_gain),
+        "--arrival-tolerance-meters",
+        str(args.arrival_tolerance_meters),
+        "--control-position-smoothing-seconds",
+        str(args.control_position_smoothing_seconds),
+        "--control-speed-smoothing-seconds",
+        str(args.control_speed_smoothing_seconds),
+        "--turn-slowdown-degrees",
+        str(args.turn_slowdown_degrees),
+        "--turn-slowdown-min-factor",
+        str(args.turn_slowdown_min_factor),
+        "--g1-minimum-radius-meters",
+        str(args.g1_minimum_radius_meters),
+        "--static-safety-extra-clearance-meters",
+        str(args.static_safety_extra_clearance_meters),
+        "--static-safety-horizon-seconds",
+        str(args.static_safety_horizon_seconds),
+        "--static-safety-response-seconds",
+        str(args.static_safety_response_seconds),
+        "--dynamic-extra-clearance-meters",
+        str(args.coordination_extra_clearance_meters),
+        "--dynamic-horizon-seconds",
+        str(max(args.coordination_horizon_seconds, 1.2)),
+        "--dynamic-release-ticks",
+        str(max(8, int(round(args.coordination_lead_seconds * 8.0)))),
+        "--startup-ramp-seconds",
+        str(args.startup_ramp_seconds),
+        "--startup-min-speed-factor",
+        str(args.startup_min_speed_factor),
+        "--tempo-match-gain",
+        str(args.tempo_match_gain),
+        "--specific-target-mode",
+        args.specific_target_mode,
+        "--specific-target-future-seconds",
+        str(args.specific_target_future_seconds),
+        "--specific-target-schedule-blend",
+        str(args.specific_target_schedule_blend),
+    ]
+    if args.no_specific_target:
+        command.append("--no-specific-target")
+    if args.max_seconds is not None:
+        command.extend(["--max-seconds", str(args.max_seconds)])
+    if not args.fail_on_unsafe:
+        command.append("--no-fail-on-unsafe")
+    print("runtime_mode: realtime_tick")
+    subprocess.run(command, check=True, cwd=str(runner.parent))
+
+
 def main() -> None:
     args = parse_args()
+    if args.runtime_mode == "realtime_tick":
+        _run_realtime_tick(args)
+        return
     paths = Path(args.paths).expanduser().resolve()
     output_dir = Path(args.output_dir).expanduser().resolve()
     repo = Path(args.repo).expanduser().resolve()
