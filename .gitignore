@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Conda and installers
+win_miniforge/
+Miniforge3-*.exe
+
+# Official source and large archives
+GR00T-WholeBodyControl-win/
+*.zip
+*.tar
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+
+# Model exports and large binaries
+*.onnx
+
+# Test and generated output
+motionbricks_path_delivery/output/
+output/
+*.blend
+*.mp4
+*.gif
+*.npz
+*.usdc
+
+# IDE and system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs and temporary files
+*.log
+*.tmp
