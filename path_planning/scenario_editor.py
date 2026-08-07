@@ -41,11 +41,11 @@ AGENT_COLORS = (
 )
 
 SETTING_DEFAULTS = {
-    "clearance": "0.05",
-    "person_clearance": "0.05",
+    "clearance": "0.12",
+    "person_clearance": "0.08",
     "g1_minimum_radius": "0.25",
-    "motionbricks_safety_padding": "0.02",
-    "clearance_preference_weight": "0.45",
+    "motionbricks_safety_padding": "0.08",
+    "clearance_preference_weight": "0.75",
     "resolution": "0.25",
     "time_step": "0.10",
     "neighbor_distance": "5.0",

@@ -33,6 +33,9 @@ class ClosedLoopControl:
     constraint_distance: float
     schedule_error_seconds: float
     speed_schedule_factor: float
+    terminal_predicted_stop_distance: float
+    terminal_remaining_distance: float
+    terminal_lateral_error: float
     state: str
     arrived: bool
 
@@ -54,8 +57,9 @@ class ClosedLoopPathController:
         lookahead_seconds: float = 1.5,
         min_lookahead_meters: float = 0.35,
         max_lookahead_meters: float = 1.50,
-        position_gain: float = 0.45,
-        max_position_gain: float = 1.25,
+        position_gain: float = 0.35,
+        max_position_gain: float = 0.75,
+        use_path_correction: bool = True,
         arrival_tolerance_meters: float = 0.20,
         stop_after_seconds: float = 0.60,
         turn_slowdown_degrees: float = 18.0,
@@ -71,6 +75,18 @@ class ClosedLoopPathController:
         speed_schedule_correction: float = 0.0,
         speed_schedule_min_factor: float = 0.75,
         speed_schedule_max_factor: float = 1.25,
+        terminal_deceleration_distance_meters: float = 0.90,
+        terminal_capture_speed_mps: float = 0.32,
+        terminal_min_approach_speed_mps: float = 0.18,
+        terminal_max_settle_seconds: float = 1.20,
+        terminal_idle_base_distance_meters: float = 0.10,
+        terminal_idle_speed_seconds: float = 0.45,
+        terminal_max_cross_track_meters: float = 0.35,
+        terminal_monitor_distance_meters: float = 1.50,
+        terminal_slow_speed_mps: float = 0.55,
+        terminal_release_tolerance_meters: float = 0.05,
+        terminal_min_heading_alignment: float = 0.35,
+        route_recovery_distance_meters: float = 0.75,
     ) -> None:
         if path_scale <= 0:
             raise ValueError("path_scale must be positive")
@@ -85,6 +101,7 @@ class ClosedLoopPathController:
         )
         self.position_gain = max(float(position_gain), 0.0)
         self.max_position_gain = max(float(max_position_gain), self.position_gain)
+        self.use_path_correction = bool(use_path_correction)
         self.arrival_tolerance_meters = max(float(arrival_tolerance_meters), 0.02)
         self.stop_after_seconds = max(float(stop_after_seconds), 0.0)
         self.turn_slowdown_degrees = max(float(turn_slowdown_degrees), 1.0)
@@ -102,6 +119,35 @@ class ClosedLoopPathController:
         self.speed_schedule_correction = max(float(speed_schedule_correction), 0.0)
         self.speed_schedule_min_factor = min(max(float(speed_schedule_min_factor), 0.05), 1.0)
         self.speed_schedule_max_factor = max(float(speed_schedule_max_factor), 1.0)
+        self.terminal_deceleration_distance_meters = max(
+            float(terminal_deceleration_distance_meters),
+            self.arrival_tolerance_meters + 0.10,
+        )
+        self.terminal_capture_speed_mps = max(float(terminal_capture_speed_mps), 0.02)
+        self.terminal_min_approach_speed_mps = max(float(terminal_min_approach_speed_mps), 0.05)
+        self.terminal_max_settle_seconds = max(float(terminal_max_settle_seconds), 0.10)
+        self.terminal_idle_base_distance_meters = max(
+            float(terminal_idle_base_distance_meters), 0.0
+        )
+        self.terminal_idle_speed_seconds = max(float(terminal_idle_speed_seconds), 0.0)
+        self.terminal_max_cross_track_meters = max(
+            float(terminal_max_cross_track_meters),
+            self.arrival_tolerance_meters,
+        )
+        self.terminal_monitor_distance_meters = max(
+            float(terminal_monitor_distance_meters),
+            self.terminal_deceleration_distance_meters,
+        )
+        self.terminal_slow_speed_mps = max(float(terminal_slow_speed_mps), 0.05)
+        self.terminal_release_tolerance_meters = max(
+            float(terminal_release_tolerance_meters), 0.02
+        )
+        self.terminal_min_heading_alignment = float(
+            np.clip(terminal_min_heading_alignment, -1.0, 1.0)
+        )
+        self.route_recovery_distance_meters = max(
+            float(route_recovery_distance_meters), 0.05
+        )
         self._positions = (
             trajectory.positions_xy - trajectory.origin_xy[None, :]
         ).astype(np.float64) * self.path_scale
@@ -113,6 +159,8 @@ class ClosedLoopPathController:
         self._constraint_cursor = 0
         self._cursor = 0
         self._last_progress_time = float(self._times[0])
+        self._terminal_latched = False
+        self._terminal_heading: np.ndarray | None = None
 
     @property
     def cursor(self) -> int:
@@ -134,11 +182,34 @@ class ClosedLoopPathController:
     def constraint_angles(self) -> np.ndarray:
         return self._constraint_angles.astype(np.float32, copy=True)
 
+    @property
+    def terminal_latched(self) -> bool:
+        return bool(self._terminal_latched)
+
     def _compute_arc_lengths(self) -> np.ndarray:
         if len(self._positions) <= 1:
             return np.zeros(len(self._positions), dtype=np.float64)
         steps = np.linalg.norm(np.diff(self._positions, axis=0), axis=1)
         return np.concatenate([[0.0], np.cumsum(steps)]).astype(np.float64)
+
+    def _distance_to_path(self, actual_xy: np.ndarray) -> float:
+        """Return the geometric distance from a root to the route polyline."""
+
+        actual = np.asarray(actual_xy, dtype=np.float64).reshape(2)
+        if len(self._positions) <= 1:
+            return float(np.linalg.norm(actual - self._positions[0]))
+        starts = self._positions[:-1]
+        segments = self._positions[1:] - starts
+        lengths_squared = np.einsum("ij,ij->i", segments, segments)
+        offsets = actual[None, :] - starts
+        fractions = np.divide(
+            np.einsum("ij,ij->i", offsets, segments),
+            lengths_squared,
+            out=np.zeros_like(lengths_squared),
+            where=lengths_squared > 1e-10,
+        )
+        closest = starts + segments * np.clip(fractions, 0.0, 1.0)[:, None]
+        return float(np.min(np.linalg.norm(closest - actual[None, :], axis=1)))
 
     def _search_indices(self) -> np.ndarray:
         # Searching a local window prevents the nearest point from jumping
@@ -148,14 +219,28 @@ class ClosedLoopPathController:
         end = min(len(self._positions), self._cursor + radius + 1)
         return np.arange(start, end, dtype=np.int32)
 
-    def _project(self, actual_xy: np.ndarray) -> tuple[int, float]:
+    def _project(
+        self,
+        actual_xy: np.ndarray,
+        *,
+        maximum_advance_meters: float | None = None,
+    ) -> tuple[int, float]:
         actual = np.asarray(actual_xy, dtype=np.float64).reshape(2)
         candidates = self._search_indices()
         distances = np.linalg.norm(self._positions[candidates] - actual[None, :], axis=1)
         candidate = int(candidates[int(np.argmin(distances))])
-        # Never move the progress cursor backwards.  A small backward
-        # projection is still allowed geometrically through the cross-track
-        # error, but control progress remains monotonic.
+        # Never move the progress cursor backwards or jump across a nearby
+        # parallel/crossing branch. A generated root may be physically close
+        # to a later route segment while still travelling on the current one;
+        # accepting that nearest sample would abruptly rewrite virtual WASD
+        # direction and is the source of large red-line detours.
+        maximum_index = len(self._positions) - 1
+        if maximum_advance_meters is not None:
+            maximum_index = self._index_at_arc_offset(
+                self._cursor,
+                max(float(maximum_advance_meters), 0.01),
+            )
+        candidate = min(candidate, maximum_index)
         self._cursor = max(self._cursor, candidate)
         self._cursor = min(self._cursor, len(self._positions) - 1)
         progress_time = float(self._times[self._cursor])
@@ -171,6 +256,18 @@ class ClosedLoopPathController:
         if index > 0:
             return unit_direction(self._positions[index] - self._positions[index - 1])
         return np.asarray([1.0, 0.0], dtype=np.float64)
+
+    def _forward_index(self, start_index: int, distance: float) -> int:
+        """Return the path sample approximately ``distance`` metres ahead."""
+
+        index = int(np.clip(start_index, 0, len(self._positions) - 1))
+        remaining = max(float(distance), 0.0)
+        while index < len(self._positions) - 1 and remaining > 0.0:
+            remaining -= float(
+                np.linalg.norm(self._positions[index + 1] - self._positions[index])
+            )
+            index += 1
+        return index
 
     def _curvature_degrees(self, index: int) -> float:
         if index <= 0 or index >= len(self._positions) - 1:
@@ -267,13 +364,22 @@ class ClosedLoopPathController:
         sim_time: float,
         *,
         post_idle_seconds: float = 0.0,
+        actual_speed_mps: float | None = None,
+        actual_velocity_xy: np.ndarray | None = None,
+        command_latency_seconds: float = 0.0,
     ) -> ClosedLoopControl:
         actual = np.asarray(actual_xy, dtype=np.float64).reshape(2)
-        nearest_index, progress_time = self._project(actual)
+        actual_speed = max(float(actual_speed_mps or 0.0), 0.0)
+        progress_advance_limit = max(0.12, actual_speed * 0.12 + 0.08)
+        nearest_index, progress_time = self._project(
+            actual,
+            maximum_advance_meters=progress_advance_limit,
+        )
         desired_position = self._positions[nearest_index]
         goal = self._positions[-1]
         goal_distance = float(np.linalg.norm(goal - actual))
         cross_track = float(np.linalg.norm(desired_position - actual))
+        terminal_cross_track = self._distance_to_path(actual)
 
         curvature = self._curvature_degrees(nearest_index)
         schedule_error = float(sim_time) - float(progress_time)
@@ -304,12 +410,7 @@ class ClosedLoopPathController:
                 self.max_lookahead_meters,
             )
         )
-        future_index = nearest_index
-        accumulated = 0.0
-        while future_index < len(self._positions) - 1 and accumulated < lookahead_distance:
-            step = self._positions[future_index + 1] - self._positions[future_index]
-            accumulated += float(np.linalg.norm(step))
-            future_index += 1
+        future_index = self._forward_index(nearest_index, lookahead_distance)
         target_position = self._positions[future_index].copy()
 
         constraint_is_relevant = (
@@ -340,39 +441,115 @@ class ClosedLoopPathController:
             )
 
         tangent = self._direction_at(nearest_index)
+        # When the generated root is outside the centreline, looking less far
+        # ahead produces an earlier, still-WASD-like rejoin direction. It does
+        # not send a point target to MotionBricks or modify the generated root.
+        if self.use_path_correction and cross_track > self.arrival_tolerance_meters:
+            recovery_distance = float(
+                np.clip(
+                    lookahead_distance
+                    / (1.0 + cross_track / self.route_recovery_distance_meters),
+                    self.min_lookahead_meters,
+                    lookahead_distance,
+                )
+            )
+            target_position = self._positions[
+                self._forward_index(nearest_index, recovery_distance)
+            ].copy()
         to_target = unit_direction(target_position - actual, tangent)
-        correction_weight = min(
-            self.max_position_gain,
-            self.position_gain * (1.0 + cross_track / max(self.arrival_tolerance_meters, 0.05)),
-        )
-        movement = unit_direction(
-            tangent + correction_weight * (to_target - tangent),
-            to_target,
-        ).astype(np.float64)
-        facing = unit_direction(
-            0.45 * tangent + 0.55 * to_target,
-            movement,
-        ).astype(np.float64)
+        if self.use_path_correction:
+            correction_weight = min(
+                self.max_position_gain,
+                self.position_gain * (1.0 + cross_track / max(self.arrival_tolerance_meters, 0.05)),
+            )
+            movement = unit_direction(
+                tangent + correction_weight * (to_target - tangent),
+                to_target,
+            ).astype(np.float64)
+        else:
+            # Pure WASD translation: the smoothed static route tangent is the
+            # virtual key direction. Generated root drift is observed but does
+            # not create a new steering command.
+            movement = tangent.copy()
+        facing = movement.copy()
 
-        # Euclidean goal capture is sufficient. Requiring the nearest sampled
-        # path index to also be one of the final two samples creates a terminal
-        # dead zone when a loop or a closely parallel segment projects the root
-        # to an earlier index even though it is already inside the goal radius.
-        near_goal = goal_distance <= self.arrival_tolerance_meters
-        after_route = float(sim_time) >= float(self.trajectory.arrival_time)
-        arrived = near_goal and (
-            not after_route
-            or float(sim_time)
-            >= float(self.trajectory.arrival_time) + self.stop_after_seconds
+        terminal_heading = self._direction_at(len(self._positions) - 1).astype(np.float64)
+        remaining_vector = goal - actual
+        terminal_lateral_error = float(
+            abs(terminal_heading[0] * remaining_vector[1] - terminal_heading[1] * remaining_vector[0])
         )
-        if arrived:
+        measured_velocity = (
+            np.zeros(2, dtype=np.float64)
+            if actual_velocity_xy is None
+            else np.asarray(actual_velocity_xy, dtype=np.float64).reshape(2)
+        )
+        measured_speed = float(np.linalg.norm(measured_velocity))
+        travel_heading = unit_direction(
+            measured_velocity if measured_speed >= 0.08 else terminal_heading,
+            terminal_heading,
+        ).astype(np.float64)
+        remaining_along_motion = float(np.dot(remaining_vector, travel_heading))
+        heading_alignment = float(np.dot(travel_heading, terminal_heading))
+        # The next command only applies at an official generation boundary.
+        # Predict that still-committed travel plus the residual motion after
+        # releasing W; a global fixed distance cannot account for both.
+        predicted_stop_distance = (
+            actual_speed * max(float(command_latency_seconds), 0.0)
+            + self.terminal_idle_base_distance_meters
+            + actual_speed * self.terminal_idle_speed_seconds
+        )
+        terminal_zone = (
+            goal_distance <= self.terminal_monitor_distance_meters
+            and terminal_cross_track <= self.terminal_max_cross_track_meters
+        )
+        release_for_natural_stop = (
+            terminal_zone
+            # Never release W on the same high-speed frame that enters the
+            # monitor zone. Let slow_walk establish its natural gait first.
+            and actual_speed <= self.terminal_slow_speed_mps + 0.12
+            and terminal_lateral_error <= self.terminal_max_cross_track_meters
+            and goal_distance
+            <= predicted_stop_distance + self.terminal_release_tolerance_meters
+            and (
+                heading_alignment >= self.terminal_min_heading_alignment
+                or goal_distance <= self.arrival_tolerance_meters
+            )
+            and remaining_along_motion
+            <= predicted_stop_distance + self.terminal_release_tolerance_meters
+        )
+        if release_for_natural_stop and not self._terminal_latched:
+            self._terminal_latched = True
+            self._terminal_heading = terminal_heading.copy()
+
+        if self._terminal_latched:
             speed = 0.0
             schedule_factor = 1.0
             state = "ARRIVE"
-        elif after_route and goal_distance <= self.arrival_tolerance_meters:
-            speed = 0.0
+            arrived = True
+            target_position = goal.copy()
+            # Keep the final route direction in the control dictionary. Idle
+            # itself suppresses root translation, so this represents releasing
+            # W while preserving the person's final orientation.
+            movement = (
+                self._terminal_heading.copy()
+                if self._terminal_heading is not None
+                else self._direction_at(len(self._positions) - 1)
+            )
+            facing = (
+                self._terminal_heading.copy()
+                if self._terminal_heading is not None
+                else self._direction_at(len(self._positions) - 1)
+            )
+        elif terminal_zone:
+            # Slow down in a natural gait, then re-evaluate actual root speed
+            # and stopping distance every frame before the final release.
+            speed = min(base_speed, self.terminal_slow_speed_mps)
             schedule_factor = 1.0
-            state = "IDLE"
+            state = "TERMINAL_SLOW"
+            arrived = False
+            target_position = goal.copy()
+            movement = terminal_heading.copy()
+            facing = movement.copy()
         else:
             # Large cross-track error is corrected by direction first; speed
             # is reduced only moderately to avoid the visible stop/go pattern.
@@ -399,7 +576,26 @@ class ClosedLoopPathController:
                     )
                 )
             speed = max(0.0, base_speed * turn_factor * lateral_factor * constraint_factor * schedule_factor)
-            if nearest_index == 0 and speed > 0.05:
+            if goal_distance <= self.terminal_deceleration_distance_meters:
+                brake_range = max(
+                    self.terminal_deceleration_distance_meters - self.arrival_tolerance_meters,
+                    0.10,
+                )
+                phase = float(
+                    np.clip(
+                        (goal_distance - self.arrival_tolerance_meters) / brake_range,
+                        0.0,
+                        1.0,
+                    )
+                )
+                phase = phase * phase * (3.0 - 2.0 * phase)
+                speed = min(
+                    speed,
+                    self.terminal_min_approach_speed_mps
+                    + (base_speed - self.terminal_min_approach_speed_mps) * phase,
+                )
+                state = "DECELERATING"
+            elif nearest_index == 0 and speed > 0.05:
                 state = "START"
             elif constraint_is_relevant:
                 state = "KEYPOINT"
@@ -409,6 +605,7 @@ class ClosedLoopPathController:
                 state = "WAIT"
             else:
                 state = "WALK"
+            arrived = False
 
         return ClosedLoopControl(
             desired_position=desired_position.astype(np.float32),
@@ -426,6 +623,9 @@ class ClosedLoopPathController:
             constraint_distance=float(constraint_distance),
             schedule_error_seconds=float(schedule_error),
             speed_schedule_factor=float(schedule_factor if "schedule_factor" in locals() else 1.0),
+            terminal_predicted_stop_distance=float(predicted_stop_distance),
+            terminal_remaining_distance=float(remaining_along_motion),
+            terminal_lateral_error=float(terminal_lateral_error),
             state=state,
             arrived=bool(arrived),
         )

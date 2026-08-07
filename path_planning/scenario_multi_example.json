@@ -17,8 +17,10 @@
       "speed": 1.00
     }
   ],
-  "clearance": 0.05,
-  "person_clearance": 0.05,
+  "clearance": 0.12,
+  "person_clearance": 0.08,
+  "motionbricks_safety_padding": 0.08,
+  "clearance_preference_weight": 0.75,
   "resolution": 0.50,
   "time_step": 0.20,
   "neighbor_distance": 6.0,

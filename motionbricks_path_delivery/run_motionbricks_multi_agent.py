@@ -111,8 +111,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--arrival-tolerance-meters", type=float, default=0.20)
     parser.add_argument("--segment-length", type=float, default=0.0)
     parser.add_argument("--turn-split-degrees", type=float, default=35.0)
-    parser.add_argument("--control-position-smoothing-seconds", type=float, default=0.45)
-    parser.add_argument("--control-speed-smoothing-seconds", type=float, default=0.60)
+    parser.add_argument("--control-position-smoothing-seconds", type=float, default=0.75)
+    parser.add_argument("--control-speed-smoothing-seconds", type=float, default=0.80)
     parser.add_argument("--initial-facing", choices=["path", "clip"], default="path")
     parser.add_argument("--static-safety", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--g1-minimum-radius-meters", type=float, default=0.25)
@@ -153,6 +153,25 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--coordination-lead-seconds", type=float, default=1.5)
     parser.add_argument("--coordination-minimum-speed-scale", type=float, default=0.30)
     parser.add_argument("--coordination-extra-clearance-meters", type=float, default=0.08)
+    parser.add_argument(
+        "--dynamic-light-turn",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="In realtime_tick mode, allow small stable direction edits when slowdown would freeze an agent.",
+    )
+    parser.add_argument(
+        "--dynamic-light-turn-angles-degrees",
+        type=float,
+        nargs="+",
+        default=[2.0, -2.0, 4.0, -4.0, 6.0, -6.0, 8.0, -8.0, 10.0, -10.0, 12.0, -12.0, 15.0, -15.0, 18.0, -18.0],
+    )
+    parser.add_argument("--dynamic-light-turn-extra-clearance-meters", type=float, default=0.04)
+    parser.add_argument("--dynamic-light-turn-hard-extra-clearance-meters", type=float, default=0.01)
+    parser.add_argument("--dynamic-light-turn-trend-window-seconds", type=float, default=0.35)
+    parser.add_argument("--dynamic-light-turn-min-trend-gain-meters", type=float, default=0.015)
+    parser.add_argument("--dynamic-light-turn-max-lateral-deviation-meters", type=float, default=0.45)
+    parser.add_argument("--dynamic-light-turn-hold-ticks", type=int, default=16)
+    parser.add_argument("--dynamic-stationary-obstacle-horizon-seconds", type=float, default=2.8)
     parser.add_argument("--coordination-delay-step-seconds", type=float, default=0.25)
     parser.add_argument("--coordination-maximum-delay-seconds", type=float, default=8.0)
     parser.add_argument("--coordination-maximum-total-delay-seconds", type=float, default=16.0)
@@ -171,6 +190,20 @@ def parse_args() -> argparse.Namespace:
             "This slows the whole scenario down without changing relative agent order."
         ),
     )
+    parser.add_argument(
+        "--speed-policy",
+        choices=["time-scale", "reject"],
+        default="time-scale",
+        help=(
+            "For realtime_tick, uniformly slow the scene when a planner speed "
+            "exceeds the MotionBricks walk gait, or reject that input."
+        ),
+    )
+    parser.add_argument("--max-walk-speed", type=float, default=1.40)
+    parser.add_argument("--terminal-deceleration-distance-meters", type=float, default=0.90)
+    parser.add_argument("--terminal-capture-speed-mps", type=float, default=0.32)
+    parser.add_argument("--terminal-min-approach-speed-mps", type=float, default=0.18)
+    parser.add_argument("--terminal-max-settle-seconds", type=float, default=1.20)
     parser.add_argument(
         "--start-delays-json",
         default="{}",
@@ -348,6 +381,10 @@ def _run_agent(
         str(args.control_turn_preserve_radius_meters),
         "--motion-time-scale",
         str(args.motion_time_scale),
+        "--speed-policy",
+        str(args.speed_policy),
+        "--max-walk-speed",
+        str(args.max_walk_speed),
         "--start-delay-seconds",
         str(start_delay_seconds),
         "--start-delay-mode",
@@ -570,6 +607,14 @@ def _run_realtime_tick(args: argparse.Namespace) -> None:
         str(args.max_position_gain),
         "--arrival-tolerance-meters",
         str(args.arrival_tolerance_meters),
+        "--terminal-deceleration-distance-meters",
+        str(args.terminal_deceleration_distance_meters),
+        "--terminal-capture-speed-mps",
+        str(args.terminal_capture_speed_mps),
+        "--terminal-min-approach-speed-mps",
+        str(args.terminal_min_approach_speed_mps),
+        "--terminal-max-settle-seconds",
+        str(args.terminal_max_settle_seconds),
         "--control-position-smoothing-seconds",
         str(args.control_position_smoothing_seconds),
         "--control-speed-smoothing-seconds",
@@ -592,6 +637,23 @@ def _run_realtime_tick(args: argparse.Namespace) -> None:
         str(max(args.coordination_horizon_seconds, 1.2)),
         "--dynamic-release-ticks",
         str(max(8, int(round(args.coordination_lead_seconds * 8.0)))),
+        "--dynamic-light-turn" if args.dynamic_light_turn else "--no-dynamic-light-turn",
+        "--dynamic-light-turn-angles-degrees",
+        *[str(value) for value in args.dynamic_light_turn_angles_degrees],
+        "--dynamic-light-turn-extra-clearance-meters",
+        str(args.dynamic_light_turn_extra_clearance_meters),
+        "--dynamic-light-turn-hard-extra-clearance-meters",
+        str(args.dynamic_light_turn_hard_extra_clearance_meters),
+        "--dynamic-light-turn-trend-window-seconds",
+        str(args.dynamic_light_turn_trend_window_seconds),
+        "--dynamic-light-turn-min-trend-gain-meters",
+        str(args.dynamic_light_turn_min_trend_gain_meters),
+        "--dynamic-light-turn-max-lateral-deviation-meters",
+        str(args.dynamic_light_turn_max_lateral_deviation_meters),
+        "--dynamic-light-turn-hold-ticks",
+        str(args.dynamic_light_turn_hold_ticks),
+        "--dynamic-stationary-obstacle-horizon-seconds",
+        str(args.dynamic_stationary_obstacle_horizon_seconds),
         "--startup-ramp-seconds",
         str(args.startup_ramp_seconds),
         "--startup-min-speed-factor",

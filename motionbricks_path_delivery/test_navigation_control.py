@@ -18,7 +18,7 @@ from multi_agent_coordinator import (
     merge_departure_delays,
     merge_predictive_schedules,
 )
-from motionbricks_path_adapter import PathTrajectory
+from motionbricks_path_adapter import PathTrajectory, motion_compatible_time_scale
 from planner_control_bridge import ClosedLoopPathController
 from run_motionbricks_path_inference import (
     _delayed_control_time,
@@ -45,6 +45,52 @@ def intent(agent_id: str, position, velocity, radius=0.2) -> NavigationIntent:
 
 
 class NavigationSafetyTests(unittest.TestCase):
+    @staticmethod
+    def _line_trajectory(agent_id: str, speed: float) -> PathTrajectory:
+        return PathTrajectory(
+            agent_id=agent_id,
+            times=np.asarray([0.0, 1.0, 2.0]),
+            positions_xy=np.asarray([[0.0, 0.0], [speed, 0.0], [speed * 2.0, 0.0]]),
+            velocities_xy=np.asarray([[speed, 0.0], [speed, 0.0], [speed, 0.0]]),
+            speeds=np.full(3, speed),
+            actions=("move", "move", "move"),
+            source_up_axis="Z",
+            source_coordinate_axes=("X", "Y"),
+            source_time_step=1.0,
+            source_usd_file=None,
+            arrival_time=2.0,
+        )
+
+    def test_walk_speed_policy_scales_the_whole_scene_clock(self):
+        scale, raw_max = motion_compatible_time_scale(
+            [self._line_trajectory("normal", 1.0), self._line_trajectory("fast", 3.0)],
+            requested_scale=1.0,
+            path_scale=1.0,
+            max_walk_speed=1.4,
+        )
+        self.assertAlmostEqual(raw_max, 3.0)
+        self.assertAlmostEqual(scale, 3.0 / 1.4)
+        self.assertLessEqual(3.0 / scale, 1.4 + 1e-6)
+
+    def test_walk_speed_policy_can_reject_unsupported_input(self):
+        with self.assertRaisesRegex(ValueError, "above --max-walk-speed"):
+            motion_compatible_time_scale(
+                [self._line_trajectory("fast", 3.0)],
+                requested_scale=1.0,
+                path_scale=1.0,
+                max_walk_speed=1.4,
+                policy="reject",
+            )
+
+    def test_walk_speed_policy_preserves_valid_requested_speedup(self):
+        scale, _ = motion_compatible_time_scale(
+            [self._line_trajectory("slow", 0.5)],
+            requested_scale=0.75,
+            path_scale=1.0,
+            max_walk_speed=1.4,
+        )
+        self.assertAlmostEqual(scale, 0.75)
+
     def test_long_official_idle_refreshes_before_padded_pose(self):
         class FakeClips:
             CLIPS = {"idle": {}}
@@ -372,6 +418,164 @@ class NavigationSafetyTests(unittest.TestCase):
         result = controller.plan(np.asarray([0.0, 0.0]), 2.0)
         self.assertTrue(result.arrived)
         self.assertEqual(result.state, "ARRIVE")
+
+    def test_terminal_arrival_is_latched_after_generated_root_drifts(self):
+        trajectory = self._line_trajectory("line", 1.0)
+        controller = ClosedLoopPathController(
+            trajectory,
+            arrival_tolerance_meters=0.20,
+            terminal_capture_speed_mps=0.32,
+            use_curvature_constraints=False,
+        )
+        captured = controller.plan(
+            np.asarray([1.90, 0.0]),
+            2.0,
+            actual_speed_mps=0.10,
+        )
+        drifted = controller.plan(
+            np.asarray([1.50, 0.0]),
+            2.2,
+            actual_speed_mps=0.40,
+        )
+        self.assertTrue(captured.arrived)
+        self.assertEqual(captured.state, "ARRIVE")
+        self.assertTrue(drifted.arrived)
+        self.assertEqual(drifted.state, "ARRIVE")
+        self.assertAlmostEqual(drifted.desired_speed, 0.0)
+
+    def test_static_tangent_mode_does_not_steer_back_toward_root_drift(self):
+        trajectory = self._line_trajectory("line", 1.0)
+        controller = ClosedLoopPathController(
+            trajectory,
+            use_path_correction=False,
+            use_curvature_constraints=False,
+        )
+        result = controller.plan(np.asarray([0.50, 0.50]), 0.5)
+        self.assertAlmostEqual(float(result.movement_direction[0]), 1.0, places=5)
+        self.assertAlmostEqual(float(result.movement_direction[1]), 0.0, places=5)
+        self.assertTrue(np.allclose(result.facing_direction, result.movement_direction))
+
+    def test_projection_does_not_jump_to_a_nearby_later_route_branch(self):
+        trajectory = PathTrajectory(
+            agent_id="folded",
+            times=np.arange(6, dtype=np.float64),
+            positions_xy=np.asarray(
+                [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0], [0.0, 0.05]]
+            ),
+            velocities_xy=np.asarray(
+                [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [-1.0, 0.0], [0.0, -1.0]]
+            ),
+            speeds=np.ones(6),
+            actions=("move",) * 6,
+            source_up_axis="Z",
+            source_coordinate_axes=("X", "Y"),
+            source_time_step=1.0,
+            source_usd_file=None,
+            arrival_time=5.0,
+        )
+        controller = ClosedLoopPathController(
+            trajectory,
+            use_curvature_constraints=False,
+        )
+        result = controller.plan(
+            np.asarray([0.0, 0.06]),
+            0.0,
+            actual_speed_mps=1.0,
+            actual_velocity_xy=np.asarray([1.0, 0.0]),
+        )
+        self.assertLessEqual(result.nearest_index, 1)
+
+    def test_terminal_zone_enters_slow_walk_before_releasing_w(self):
+        trajectory = self._line_trajectory("line", 1.0)
+        controller = ClosedLoopPathController(
+            trajectory,
+            use_path_correction=False,
+            use_curvature_constraints=False,
+            terminal_idle_base_distance_meters=0.10,
+            terminal_idle_speed_seconds=0.45,
+        )
+        slowing = controller.plan(
+            np.asarray([1.55, 0.0]),
+            1.55,
+            actual_speed_mps=1.0,
+            actual_velocity_xy=np.asarray([1.0, 0.0]),
+            command_latency_seconds=0.25,
+        )
+        self.assertFalse(slowing.arrived)
+        self.assertEqual(slowing.state, "TERMINAL_SLOW")
+        self.assertAlmostEqual(slowing.desired_speed, 0.55)
+
+    def test_terminal_release_uses_motion_direction_and_boundary_latency(self):
+        trajectory = self._line_trajectory("line", 1.0)
+        controller = ClosedLoopPathController(
+            trajectory,
+            use_path_correction=False,
+            use_curvature_constraints=False,
+            terminal_idle_base_distance_meters=0.10,
+            terminal_idle_speed_seconds=0.45,
+            terminal_slow_speed_mps=0.55,
+            terminal_release_tolerance_meters=0.10,
+        )
+        released = controller.plan(
+            np.asarray([1.55, 0.0]),
+            1.55,
+            actual_speed_mps=0.55,
+            actual_velocity_xy=np.asarray([0.55, 0.0]),
+            command_latency_seconds=0.25,
+        )
+        self.assertTrue(released.arrived)
+        self.assertEqual(released.state, "ARRIVE")
+        self.assertGreater(released.terminal_predicted_stop_distance, 0.45)
+
+    def test_terminal_release_rejects_sideways_motion(self):
+        trajectory = self._line_trajectory("line", 1.0)
+        controller = ClosedLoopPathController(
+            trajectory,
+            use_path_correction=False,
+            use_curvature_constraints=False,
+            terminal_idle_base_distance_meters=0.10,
+            terminal_idle_speed_seconds=0.45,
+        )
+        sideways = controller.plan(
+            np.asarray([1.55, 0.0]),
+            1.55,
+            actual_speed_mps=0.55,
+            actual_velocity_xy=np.asarray([0.0, 0.55]),
+            command_latency_seconds=0.25,
+        )
+        self.assertFalse(sideways.arrived)
+        self.assertEqual(sideways.state, "TERMINAL_SLOW")
+
+    def test_route_clock_never_stops_an_agent_far_from_the_goal(self):
+        trajectory = self._line_trajectory("line", 1.0)
+        controller = ClosedLoopPathController(
+            trajectory,
+            use_curvature_constraints=False,
+        )
+        late_but_far = controller.plan(
+            np.asarray([0.50, 0.0]),
+            9.0,
+            actual_speed_mps=0.0,
+        )
+        self.assertFalse(late_but_far.arrived)
+        self.assertNotEqual(late_but_far.state, "ARRIVE")
+
+    def test_natural_stop_requires_small_cross_track_error(self):
+        trajectory = self._line_trajectory("line", 1.0)
+        controller = ClosedLoopPathController(
+            trajectory,
+            use_curvature_constraints=False,
+            terminal_idle_base_distance_meters=0.10,
+            terminal_idle_speed_seconds=0.45,
+            terminal_max_cross_track_meters=0.35,
+        )
+        off_route = controller.plan(
+            np.asarray([1.60, 0.45]),
+            1.6,
+            actual_speed_mps=1.0,
+        )
+        self.assertFalse(off_route.arrived)
+        self.assertNotEqual(off_route.state, "ARRIVE")
 
     def test_specific_target_window_respects_navigation_slowdown(self):
         trajectory = PathTrajectory(

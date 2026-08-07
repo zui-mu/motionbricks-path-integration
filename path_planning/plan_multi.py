@@ -193,11 +193,13 @@ def load_scenario(path: Path) -> tuple[Path, list[AgentSpec], Settings, str | No
 
     settings = Settings(
         planning_mode=planning_mode,
-        clearance=number("clearance", 0.05),
-        person_clearance=number("person_clearance", 0.05),
+        # Leave room for the generated MB root to track a rounded path without
+        # immediately entering the obstacle margin.
+        clearance=number("clearance", 0.12),
+        person_clearance=number("person_clearance", 0.08),
         g1_minimum_radius=number("g1_minimum_radius", 0.25, positive=True),
-        motionbricks_safety_padding=number("motionbricks_safety_padding", 0.02),
-        clearance_preference_weight=number("clearance_preference_weight", 0.45),
+        motionbricks_safety_padding=number("motionbricks_safety_padding", 0.08),
+        clearance_preference_weight=number("clearance_preference_weight", 0.75),
         resolution=number("resolution", 0.25, positive=True),
         time_step=number("time_step", 0.1, positive=True),
         neighbor_distance=number("neighbor_distance", 5.0, positive=True),

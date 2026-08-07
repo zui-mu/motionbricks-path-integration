@@ -72,7 +72,24 @@ python motionbricks_path_delivery/run_motionbricks_multi_agent.py `
   --device cuda
 ```
 
-The tick supervisor reserves predicted conflict zones and smoothly slows the
-yielding agent. It does not edit generated poses, roots or headings. Always
-inspect the generated safety report: the controller cannot repair a planner
-route whose static corridor is already narrower than the required body radius.
+The tick supervisor reserves predicted conflict zones from the current
+MotionBricks roots, velocities and intended directions. At each official
+8-frame generation boundary it emits a stable `WALK`, `SLOW`, or `WAIT`
+command: normal walking uses the upstream WASD-style walk contract, a brief
+yield uses one fixed slow-walk command, and a sub-gait-speed yield becomes
+official idle until the gap clears. It does not edit generated poses or roots.
+The default realtime path controller also treats the static route as a smooth
+direction corridor, disables point-like curvature constraints and disables
+precise future position targets. Always inspect the generated safety report:
+the controller cannot repair a planner route whose static corridor is already
+narrower than the required body radius.
+
+Realtime mode also validates planner speed against the MotionBricks walking
+gait. By default, `--speed-policy time-scale --max-walk-speed 1.4` applies one
+scene-wide clock scale, preserving relative multi-agent timing instead of
+feeding an unsupported speed into the walk token. Terminal control now uses a
+latched `DECELERATING -> TERMINAL_SETTLE -> ARRIVE` transition and the official
+idle token, so small generated root drift cannot restart locomotion at the goal.
+Regenerate `paths.json` after changing planner clearance settings; old paths
+retain their old obstacle margin. New scenarios default to a larger static
+clearance and stronger centreline preference for generated-root tracking.

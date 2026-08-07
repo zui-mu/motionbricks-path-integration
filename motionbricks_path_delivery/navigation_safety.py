@@ -56,6 +56,7 @@ class NavigationIntent:
     target_position: np.ndarray
     target_speed: float
     body_radius: float
+    is_stationary_obstacle: bool = False
 
 
 @dataclass(frozen=True)

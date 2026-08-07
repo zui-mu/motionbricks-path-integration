@@ -15,6 +15,47 @@ from typing import Any, Iterable
 import numpy as np
 
 
+def motion_compatible_time_scale(
+    trajectories: Iterable["PathTrajectory"],
+    *,
+    requested_scale: float,
+    path_scale: float,
+    max_walk_speed: float,
+    policy: str = "time-scale",
+) -> tuple[float, float]:
+    """Return one scene-wide clock scale compatible with the walk gait.
+
+    A single scale is deliberately shared by every agent. Scaling only the
+    fastest agent would alter the relative planner schedule and invalidate the
+    collision timing encoded in ``paths.json``.
+    """
+
+    requested_scale = float(requested_scale)
+    path_scale = abs(float(path_scale))
+    max_walk_speed = float(max_walk_speed)
+    if requested_scale <= 0.0:
+        raise ValueError("requested motion time scale must be positive")
+    if path_scale <= 0.0:
+        raise ValueError("path scale must be positive")
+    if max_walk_speed <= 0.0:
+        raise ValueError("max walk speed must be positive")
+    if policy not in {"time-scale", "reject"}:
+        raise ValueError("speed policy must be 'time-scale' or 'reject'")
+
+    raw_max_speed = max(
+        (float(np.max(item.speeds)) for item in trajectories if len(item.speeds)),
+        default=0.0,
+    ) * path_scale
+    required_scale = raw_max_speed / max_walk_speed
+    if policy == "reject" and requested_scale + 1e-8 < required_scale:
+        effective_speed = raw_max_speed / requested_scale
+        raise ValueError(
+            f"planner requests {effective_speed:.3f} m/s after the requested time scale, "
+            f"above --max-walk-speed {max_walk_speed:.3f} m/s"
+        )
+    return max(requested_scale, required_scale), raw_max_speed
+
+
 @dataclass(frozen=True)
 class PathTrajectory:
     agent_id: str
@@ -66,7 +107,6 @@ class PathTrajectory:
             source_usd_file=self.source_usd_file,
             arrival_time=float(self.arrival_time) * scale,
         )
-
     def make_continuous_control_plan(
         self,
         *,

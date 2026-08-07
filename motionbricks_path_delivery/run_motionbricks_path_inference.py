@@ -953,6 +953,7 @@ def _make_control(
     safety_agent_id: str | None = None,
     safety_body_radius: float = 0.25,
     navigation_speed_scale: float = 1.0,
+    command_latency_seconds: float = 0.0,
 ):
     current_xy = np.asarray(current_qpos[:2], dtype=np.float32)
     if closed_loop_controller is not None:
@@ -960,6 +961,9 @@ def _make_control(
             current_xy,
             sim_time,
             post_idle_seconds=args.post_idle_seconds,
+            actual_speed_mps=float(np.linalg.norm(current_root_velocity_xy)),
+            actual_velocity_xy=current_root_velocity_xy,
+            command_latency_seconds=command_latency_seconds,
         )
         desired_xy = local_plan.desired_position
         target_xy = local_plan.target_position
@@ -1037,6 +1041,18 @@ def _make_control(
     effective_desired_speed *= navigation_speed_scale
     effective_desired_velocity *= navigation_speed_scale
 
+    # A realtime controller should not ask a walking gait to make progress at
+    # arbitrary crawl speeds. Keep a natural lower bound during locomotion;
+    # the multi-agent supervisor can still turn the command into WAIT when a
+    # conflict requires a slower response.
+    minimum_gait_speed = max(float(getattr(args, "minimum_gait_speed_mps", 0.0)), 0.0)
+    if (
+        minimum_gait_speed > 0.0
+        and effective_desired_speed > 0.0
+        and control_state not in {"IDLE", "ARRIVE", "TERMINAL_SETTLE", "TERMINAL_SLOW", "DECELERATING"}
+    ):
+        effective_desired_speed = max(effective_desired_speed, minimum_gait_speed)
+
     static_safety_reason = "disabled"
     static_clearance_meters = None
     safety_heading_offset_degrees = 0.0
@@ -1105,10 +1121,16 @@ def _make_control(
         "facing_direction": torch.from_numpy(facing_xyz).view(1, 3),
         # torch.nn.functional.one_hot in the official agent requires int64 indices.
         "mode": torch.tensor([mode_id], dtype=torch.int64),
-        "target_vel": torch.tensor([max(effective_desired_speed, 0.0)], dtype=torch.float32),
-        "random_seed": torch.tensor([args.seed + int(round(sim_time * FPS))], dtype=torch.int64),
         "context_mujoco_qpos": agent.get_context_mujoco_qpos(),
     }
+    if not bool(getattr(args, "omit_target_vel", False)):
+        control["target_vel"] = torch.tensor(
+            [max(effective_desired_speed, 0.0)], dtype=torch.float32
+        )
+    if not bool(getattr(args, "omit_random_seed", False)):
+        control["random_seed"] = torch.tensor(
+            [args.seed + int(round(sim_time * FPS))], dtype=torch.int64
+        )
     if allowed is not None:
         control["allowed_pred_num_tokens"] = allowed
 
@@ -1183,6 +1205,9 @@ def _make_control(
         "constraint_distance": constraint_distance,
         "schedule_error_seconds": schedule_error_seconds,
         "speed_schedule_factor": speed_schedule_factor,
+        "terminal_predicted_stop_distance": local_plan.terminal_predicted_stop_distance if closed_loop_controller is not None else 0.0,
+        "terminal_remaining_distance": local_plan.terminal_remaining_distance if closed_loop_controller is not None else 0.0,
+        "terminal_lateral_error": local_plan.terminal_lateral_error if closed_loop_controller is not None else 0.0,
         "arrived": arrived,
         "specific_target_source": specific_target_source,
         "safety_reason": static_safety_reason,
