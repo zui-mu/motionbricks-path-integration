@@ -490,12 +490,13 @@ class ClosedLoopPathController:
         ).astype(np.float64)
         remaining_along_motion = float(np.dot(remaining_vector, travel_heading))
         heading_alignment = float(np.dot(travel_heading, terminal_heading))
-        # The next command only applies at an official generation boundary.
-        # Predict that still-committed travel plus the residual motion after
-        # releasing W; a global fixed distance cannot account for both.
+        # ``ARRIVE`` is committed immediately by the realtime runner, even in
+        # the middle of a MotionBricks control block.  Therefore the natural
+        # stop estimate should describe only the residual motion after
+        # releasing W.  Counting the remaining control-block latency here made
+        # low-speed agents release too early and stop short of the goal.
         predicted_stop_distance = (
-            actual_speed * max(float(command_latency_seconds), 0.0)
-            + self.terminal_idle_base_distance_meters
+            self.terminal_idle_base_distance_meters
             + actual_speed * self.terminal_idle_speed_seconds
         )
         terminal_zone = (
@@ -504,9 +505,10 @@ class ClosedLoopPathController:
         )
         release_for_natural_stop = (
             terminal_zone
-            # Never release W on the same high-speed frame that enters the
-            # monitor zone. Let slow_walk establish its natural gait first.
-            and actual_speed <= self.terminal_slow_speed_mps + 0.12
+            # Release W when the measured root motion after the immediate
+            # idle command is already enough to coast into the goal.
+            # A fixed speed gate made fast-but-close agents keep chasing the
+            # goal, overshoot, and then visibly fold back.
             and terminal_lateral_error <= self.terminal_max_cross_track_meters
             and goal_distance
             <= predicted_stop_distance + self.terminal_release_tolerance_meters
@@ -519,7 +521,11 @@ class ClosedLoopPathController:
         )
         if release_for_natural_stop and not self._terminal_latched:
             self._terminal_latched = True
-            self._terminal_heading = terminal_heading.copy()
+            # Official keyboard idle keeps the movement hint aligned with the
+            # recent qvel, not with a precise goal vector.  Capturing the
+            # current travel heading makes ARRIVE behave like releasing W:
+            # preserve momentum/facing context and let MotionBricks settle.
+            self._terminal_heading = travel_heading.copy()
 
         if self._terminal_latched:
             speed = 0.0
@@ -527,9 +533,9 @@ class ClosedLoopPathController:
             state = "ARRIVE"
             arrived = True
             target_position = goal.copy()
-            # Keep the final route direction in the control dictionary. Idle
-            # itself suppresses root translation, so this represents releasing
-            # W while preserving the person's final orientation.
+            # Keep the release-time travel direction in the control dictionary.
+            # Idle itself suppresses root translation, so this represents
+            # releasing W while preserving the current momentum context.
             movement = (
                 self._terminal_heading.copy()
                 if self._terminal_heading is not None

@@ -167,6 +167,28 @@ class RealtimeTickSupervisorTests(unittest.TestCase):
         self.assertEqual(int(control["mode"].item()), clips.index("slow_walk"))
         self.assertNotIn("target_vel", control)
 
+    def test_special_locomotion_style_keeps_its_mode_during_slowdown(self):
+        clips = ["walk", "idle", "slow_walk", "elbow_crawling"]
+        control = {
+            "movement_direction": torch.tensor([[1.0, 0.0, 0.0]]),
+            "facing_direction": torch.tensor([[1.0, 0.0, 0.0]]),
+            "mode": torch.tensor([0]),
+            "target_vel": torch.tensor([0.55]),
+        }
+        debug = {
+            "effective_desired_speed": 0.55,
+            "control_state": "TERMINAL_SLOW",
+            "agent_clip_names": clips,
+            "locomotion_style": "elbow_crawling",
+        }
+        _apply_tick_decision(
+            control,
+            debug,
+            TickSafetyDecision(1.0, 1.0, "nominal", None, None, None, "WALK"),
+        )
+        self.assertEqual(int(control["mode"].item()), clips.index("elbow_crawling"))
+        self.assertNotIn("target_vel", control)
+
     def test_leader_keeps_nominal_speed_and_follower_yields(self):
         supervisor = MultiAgentTickSupervisor(prediction_horizon_seconds=2.0)
         decisions = supervisor.step(
@@ -349,6 +371,58 @@ class RealtimeTickSupervisorTests(unittest.TestCase):
         self.assertEqual(walker.motion_state, "WALK")
         self.assertEqual(walker.reason, "yield_light_turn")
         self.assertNotEqual(walker.heading_offset_degrees, 0.0)
+
+    def test_light_turn_drops_as_soon_as_straight_path_is_clear(self):
+        walkable = np.ones((60, 60), dtype=np.bool_)
+        static_map = StaticSafetyMap(
+            walkable=walkable,
+            origin_xy=np.asarray([-15.0, -15.0], dtype=np.float64),
+            resolution=0.5,
+            clearance_meters=np.full(walkable.shape, 6.0, dtype=np.float64),
+        )
+        supervisor = MultiAgentTickSupervisor(
+            static_map=static_map,
+            light_turn_enabled=True,
+            light_turn_angles_degrees=[45.0, -45.0],
+            light_turn_max_lateral_deviation_meters=3.0,
+            stationary_obstacle_horizon_seconds=3.0,
+            acceleration_per_second=30.0,
+            deceleration_per_second=30.0,
+            light_turn_hold_ticks=8,
+        )
+        first = supervisor.step(
+            {
+                "parked": intent(
+                    "parked",
+                    (0.0, 0.0),
+                    (1.0, 0.0),
+                    speed=0.0,
+                    radius=0.34,
+                    is_stationary_obstacle=True,
+                ),
+                "walker": intent("walker", (-2.0, 0.0), (1.0, 0.0), speed=1.0, radius=0.34),
+            },
+            priority_order=["walker", "parked"],
+        )["walker"]
+        self.assertEqual(first.reason, "yield_light_turn")
+        self.assertNotEqual(first.heading_offset_degrees, 0.0)
+
+        clear = supervisor.step(
+            {
+                "parked": intent(
+                    "parked",
+                    (5.0, 5.0),
+                    (1.0, 0.0),
+                    speed=0.0,
+                    radius=0.34,
+                    is_stationary_obstacle=True,
+                ),
+                "walker": intent("walker", (-1.8, 0.0), (1.0, 0.0), speed=1.0, radius=0.34),
+            },
+            priority_order=["walker", "parked"],
+        )["walker"]
+        self.assertEqual(clear.reason, "nominal")
+        self.assertEqual(clear.heading_offset_degrees, 0.0)
 
     def test_moving_agent_still_prefers_yield_over_turn(self):
         walkable = np.ones((60, 60), dtype=np.bool_)

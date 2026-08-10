@@ -179,6 +179,19 @@ class MultiPlannerTests(unittest.TestCase):
             _, _, settings, _, _ = load_scenario(root / "scenario.json")
             self.assertAlmostEqual(settings.motionbricks_safety_padding, 0.08)
 
+    def test_scenario_accepts_official_locomotion_styles(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "floor.usda").write_text("#usda 1.0", encoding="ascii")
+            (root / "scenario.json").write_text(
+                '{"usd_file":"floor.usda","agent_count":1,"agents":['
+                '{"id":"crawler","radius":0.2,"start":[0,0],"goal":[1,1],'
+                '"speed":1.0,"locomotion_style":"elbow_crawling"}]}',
+                encoding="ascii",
+            )
+            _, agents, _, _, _ = load_scenario(root / "scenario.json")
+            self.assertEqual(agents[0].locomotion_style, "elbow_crawling")
+
 
 if __name__ == "__main__":
     unittest.main()

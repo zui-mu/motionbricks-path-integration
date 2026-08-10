@@ -57,6 +57,7 @@ class NavigationIntent:
     target_speed: float
     body_radius: float
     is_stationary_obstacle: bool = False
+    locomotion_style: str = "walk"
 
 
 @dataclass(frozen=True)

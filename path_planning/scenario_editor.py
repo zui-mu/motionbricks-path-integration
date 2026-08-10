@@ -29,6 +29,24 @@ from planning_core import (
 
 Point = tuple[float, float]
 
+LOCOMOTION_STYLES = (
+    "walk",
+    "slow_walk",
+    "hand_crawling",
+    "walk_boxing",
+    "elbow_crawling",
+    "stealth_walk",
+    "injured_walk",
+    "walk_stealth",
+    "walk_happy_dance",
+    "walk_zombie",
+    "walk_gun",
+    "walk_scared",
+    "walk_left",
+    "walk_right",
+)
+DEFAULT_LOCOMOTION_STYLE = "walk"
+
 AGENT_COLORS = (
     "#d83a32",
     "#2877d4",
@@ -67,6 +85,7 @@ class AgentInput:
     speed: float = 1.0
     start: Point | None = None
     goal: Point | None = None
+    locomotion_style: str = DEFAULT_LOCOMOTION_STYLE
 
 
 def make_agents(count: int) -> list[AgentInput]:
@@ -124,6 +143,7 @@ def build_scenario_document(
                 "start": list(agent.start or ()),
                 "goal": list(agent.goal or ()),
                 "speed": agent.speed,
+                "locomotion_style": agent.locomotion_style,
             }
             for agent in agents
         ],
@@ -154,6 +174,7 @@ class ScenarioEditor:
         self.agent_id_var = tk.StringVar()
         self.radius_var = tk.StringVar()
         self.speed_var = tk.StringVar()
+        self.locomotion_style_var = tk.StringVar(value=DEFAULT_LOCOMOTION_STYLE)
         self.mode_var = tk.StringVar(value="start")
         self.scenario_var = tk.StringVar()
         self.output_var = tk.StringVar()
@@ -205,7 +226,7 @@ class ScenarioEditor:
 
         self.agent_tree = ttk.Treeview(
             sidebar,
-            columns=("radius", "speed", "start", "goal"),
+            columns=("radius", "speed", "style", "start", "goal"),
             show="tree headings",
             height=9,
             selectmode="browse",
@@ -213,11 +234,13 @@ class ScenarioEditor:
         self.agent_tree.heading("#0", text="ID")
         self.agent_tree.heading("radius", text="半径")
         self.agent_tree.heading("speed", text="恒定速度")
+        self.agent_tree.heading("style", text="姿态")
         self.agent_tree.heading("start", text="起点")
         self.agent_tree.heading("goal", text="终点")
         self.agent_tree.column("#0", width=85)
         self.agent_tree.column("radius", width=55, anchor="center")
         self.agent_tree.column("speed", width=55, anchor="center")
+        self.agent_tree.column("style", width=85, anchor="center")
         self.agent_tree.column("start", width=45, anchor="center")
         self.agent_tree.column("goal", width=45, anchor="center")
         self.agent_tree.pack(fill="x")
@@ -231,11 +254,20 @@ class ScenarioEditor:
         ):
             ttk.Label(editor, text=label).grid(row=row, column=0, sticky="w", pady=2)
             ttk.Entry(editor, textvariable=variable, width=16).grid(row=row, column=1, sticky="ew", padx=(6, 0), pady=2)
+        style_row = 3
+        ttk.Label(editor, text="行走姿态").grid(row=style_row, column=0, sticky="w", pady=2)
+        ttk.Combobox(
+            editor,
+            textvariable=self.locomotion_style_var,
+            values=LOCOMOTION_STYLES,
+            state="readonly",
+            width=14,
+        ).grid(row=style_row, column=1, sticky="ew", padx=(6, 0), pady=2)
         ttk.Button(editor, text="应用人物参数", command=self._apply_current_agent).grid(
-            row=3, column=0, columnspan=2, sticky="ew", pady=(6, 2)
+            row=4, column=0, columnspan=2, sticky="ew", pady=(6, 2)
         )
         modes = ttk.Frame(editor)
-        modes.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        modes.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Radiobutton(modes, text="设置起点", variable=self.mode_var, value="start").pack(side="left")
         ttk.Radiobutton(modes, text="设置终点", variable=self.mode_var, value="goal").pack(side="left", padx=(10, 0))
 
@@ -344,7 +376,13 @@ class ScenarioEditor:
                 "end",
                 iid=str(index),
                 text=agent.id,
-                values=(f"{agent.radius:g}", f"{agent.speed:g}", self._format_point(agent.start), self._format_point(agent.goal)),
+                values=(
+                    f"{agent.radius:g}",
+                    f"{agent.speed:g}",
+                    agent.locomotion_style,
+                    self._format_point(agent.start),
+                    self._format_point(agent.goal),
+                ),
             )
         if self.agents:
             selected = min(selected, len(self.agents) - 1)
@@ -357,6 +395,7 @@ class ScenarioEditor:
         self.agent_id_var.set(agent.id)
         self.radius_var.set(f"{agent.radius:g}")
         self.speed_var.set(f"{agent.speed:g}")
+        self.locomotion_style_var.set(agent.locomotion_style)
         self._draw_map()
 
     def _on_agent_selected(self, _event: Any) -> None:
@@ -366,6 +405,9 @@ class ScenarioEditor:
 
     def _commit_current_agent(self) -> None:
         agent_id = self.agent_id_var.get().strip()
+        locomotion_style = self.locomotion_style_var.get().strip() or DEFAULT_LOCOMOTION_STYLE
+        if locomotion_style not in LOCOMOTION_STYLES:
+            raise RuntimeError(f"不支持的行走姿态：{locomotion_style}")
         try:
             radius = float(self.radius_var.get())
             speed = float(self.speed_var.get())
@@ -381,6 +423,7 @@ class ScenarioEditor:
         agent.id = agent_id
         agent.radius = radius
         agent.speed = speed
+        agent.locomotion_style = locomotion_style
 
     def _apply_current_agent(self) -> None:
         try:
@@ -713,6 +756,9 @@ class ScenarioEditor:
                 raise RuntimeError("配置中的 agents 必须是非空数组。")
             agents = []
             for index, item in enumerate(raw_agents):
+                style = str(item.get("locomotion_style", DEFAULT_LOCOMOTION_STYLE))
+                if style not in LOCOMOTION_STYLES:
+                    style = DEFAULT_LOCOMOTION_STYLE
                 agents.append(
                     AgentInput(
                         id=str(item.get("id", f"person_{index + 1}")),
@@ -720,6 +766,7 @@ class ScenarioEditor:
                         speed=float(item.get("speed", item.get("max_speed"))),
                         start=tuple(float(value) for value in item["start"]),
                         goal=tuple(float(value) for value in item["goal"]),
+                        locomotion_style=style,
                     )
                 )
             self.model_var.set(str(raw_model.resolve()))

@@ -7,9 +7,17 @@ from pathlib import Path
 PROJECT_DIR = Path(__file__).resolve().parents[2] / "code" / "path_plan"
 if not PROJECT_DIR.is_dir():
     PROJECT_DIR = Path(__file__).resolve().parents[1] / "path_plan_work"
+if not PROJECT_DIR.is_dir():
+    PROJECT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_DIR))
 
-from scenario_editor import AgentInput, build_scenario_document, make_agents, normalize_scenario_path
+from scenario_editor import (
+    AgentInput,
+    LOCOMOTION_STYLES,
+    build_scenario_document,
+    make_agents,
+    normalize_scenario_path,
+)
 
 
 class ScenarioEditorTests(unittest.TestCase):
@@ -31,6 +39,25 @@ class ScenarioEditorTests(unittest.TestCase):
             self.assertEqual(document["agents"][0]["speed"], 1.3)
             self.assertNotIn("max_speed", document["agents"][0])
             json.dumps(document)
+
+    def test_document_preserves_official_locomotion_style(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            model = root / "scene.usdc"
+            model.write_bytes(b"test")
+            agents = [
+                AgentInput(
+                    "crawler",
+                    0.2,
+                    1.0,
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                    locomotion_style="elbow_crawling",
+                )
+            ]
+            document = build_scenario_document(model, root / "scenario.json", agents, {})
+            self.assertIn("elbow_crawling", LOCOMOTION_STYLES)
+            self.assertEqual(document["agents"][0]["locomotion_style"], "elbow_crawling")
 
     def test_document_rejects_missing_points(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -40,6 +40,23 @@ from planning_core import (
 
 Point = tuple[float, float]
 
+SUPPORTED_LOCOMOTION_STYLES = {
+    "walk",
+    "slow_walk",
+    "hand_crawling",
+    "walk_boxing",
+    "elbow_crawling",
+    "stealth_walk",
+    "injured_walk",
+    "walk_stealth",
+    "walk_happy_dance",
+    "walk_zombie",
+    "walk_gun",
+    "walk_scared",
+    "walk_left",
+    "walk_right",
+}
+
 
 @dataclass(frozen=True)
 class AgentSpec:
@@ -48,6 +65,7 @@ class AgentSpec:
     start: Point
     goal: Point
     speed: float
+    locomotion_style: str = "walk"
 
 
 @dataclass(frozen=True)
@@ -159,6 +177,12 @@ def load_scenario(path: Path) -> tuple[Path, list[AgentSpec], Settings, str | No
             raise RuntimeError(f"{label} requires numeric radius and speed.") from error
         if not math.isfinite(radius) or radius <= 0 or not math.isfinite(speed) or speed <= 0:
             raise RuntimeError(f"{label}.radius and speed must be finite and positive.")
+        locomotion_style = str(item.get("locomotion_style", "walk"))
+        if locomotion_style not in SUPPORTED_LOCOMOTION_STYLES:
+            raise RuntimeError(
+                f"{label}.locomotion_style must be one of "
+                f"{sorted(SUPPORTED_LOCOMOTION_STYLES)}, got {locomotion_style!r}."
+            )
         agents.append(
             AgentSpec(
                 id=agent_id,
@@ -166,6 +190,7 @@ def load_scenario(path: Path) -> tuple[Path, list[AgentSpec], Settings, str | No
                 start=_point(item.get("start"), f"{label}.start"),
                 goal=_point(item.get("goal"), f"{label}.goal"),
                 speed=speed,
+                locomotion_style=locomotion_style,
             )
         )
 
@@ -962,6 +987,7 @@ def make_result(
             {
                 "id": state.spec.id,
                 "radius": state.spec.radius,
+                "locomotion_style": state.spec.locomotion_style,
                 "planning_radius": planning_radius(state.spec, settings),
                 "speed": state.spec.speed,
                 "requested_start": list(state.spec.start),

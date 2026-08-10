@@ -41,11 +41,29 @@ from run_motionbricks_path_inference import (
 )
 
 
+SUPPORTED_LOCOMOTION_STYLES = {
+    "walk",
+    "slow_walk",
+    "hand_crawling",
+    "walk_boxing",
+    "elbow_crawling",
+    "stealth_walk",
+    "injured_walk",
+    "walk_stealth",
+    "walk_happy_dance",
+    "walk_zombie",
+    "walk_gun",
+    "walk_scared",
+    "walk_left",
+    "walk_right",
+}
+
 @dataclass
 class AgentRuntime:
     agent_id: str
     body_radius: float
     planner_clearance: float
+    locomotion_style: str
     planner_raw_trajectory: PathTrajectory
     original_trajectory: PathTrajectory
     trajectory: PathTrajectory
@@ -154,7 +172,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dynamic-response-seconds", type=float, default=0.35)
     parser.add_argument("--dynamic-acceleration-per-second", type=float, default=0.70)
     parser.add_argument("--dynamic-deceleration-per-second", type=float, default=1.80)
-    parser.add_argument("--dynamic-release-ticks", type=int, default=12)
+    parser.add_argument("--dynamic-release-ticks", type=int, default=4)
     parser.add_argument("--dynamic-minimum-moving-speed", type=float, default=0.32)
     parser.add_argument(
         "--dynamic-light-turn",
@@ -174,7 +192,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dynamic-light-turn-trend-window-seconds", type=float, default=0.35)
     parser.add_argument("--dynamic-light-turn-min-trend-gain-meters", type=float, default=0.015)
     parser.add_argument("--dynamic-light-turn-max-lateral-deviation-meters", type=float, default=0.45)
-    parser.add_argument("--dynamic-light-turn-hold-ticks", type=int, default=16)
+    parser.add_argument("--dynamic-light-turn-hold-ticks", type=int, default=8)
     parser.add_argument("--dynamic-stationary-obstacle-horizon-seconds", type=float, default=2.8)
     parser.add_argument("--minimum-gait-speed-mps", type=float, default=0.45)
     parser.add_argument("--startup-ramp-seconds", type=float, default=0.45)
@@ -255,6 +273,7 @@ def _create_runtime(
     profile_id: str,
     radius: float,
     clearance: float,
+    locomotion_style: str,
     args: argparse.Namespace,
 ) -> AgentRuntime:
     trajectory = source.make_continuous_control_plan(
@@ -310,6 +329,7 @@ def _create_runtime(
         agent_id=profile_id,
         body_radius=float(radius),
         planner_clearance=float(clearance),
+        locomotion_style=str(locomotion_style),
         planner_raw_trajectory=raw_source,
         original_trajectory=source,
         trajectory=trajectory,
@@ -318,6 +338,31 @@ def _create_runtime(
         current_frame_idx=int(shared_agent._current_frame_idx),
         previous_input=None,
     )
+
+
+def _load_agent_locomotion_style(paths_file: Path, agent_id: str) -> str:
+    with paths_file.open("r", encoding="utf-8-sig") as handle:
+        document = json.load(handle)
+    records = document.get("agents") if isinstance(document, dict) else None
+    if isinstance(records, list):
+        for record in records:
+            if str(record.get("id")) == str(agent_id):
+                style = str(record.get("locomotion_style", "walk"))
+                if style not in SUPPORTED_LOCOMOTION_STYLES:
+                    raise ValueError(
+                        f"Unsupported locomotion_style for {agent_id}: {style!r}. "
+                        f"Supported styles: {sorted(SUPPORTED_LOCOMOTION_STYLES)}"
+                    )
+                return style
+    return "walk"
+
+
+def _locomotion_style_mode(clip_names: list[str], locomotion_style: str, fallback: str = "walk") -> int:
+    if locomotion_style in clip_names:
+        return clip_names.index(locomotion_style)
+    if fallback in clip_names:
+        return clip_names.index(fallback)
+    return clip_names.index("walk")
 
 
 def _apply_tick_decision(control: dict, debug: dict, decision: TickSafetyDecision) -> None:
@@ -342,15 +387,19 @@ def _apply_tick_decision(control: dict, debug: dict, decision: TickSafetyDecisio
             direction[:, 1] = sine * x + cosine * y
             control[key] = direction
     clip_names = list(debug["agent_clip_names"])
+    locomotion_style = str(debug.get("locomotion_style", "walk"))
     if str(debug["control_state"]) == "ARRIVE" or decision.motion_state == "WAIT":
         control["mode"] = torch.tensor([clip_names.index("idle")], dtype=torch.int64)
     elif str(debug["control_state"]) == "TERMINAL_SLOW" or decision.motion_state == "SLOW":
-        if "slow_walk" in clip_names:
+        if locomotion_style != "walk" and locomotion_style in clip_names:
+            control["mode"] = torch.tensor([clip_names.index(locomotion_style)], dtype=torch.int64)
+        elif "slow_walk" in clip_names:
             control["mode"] = torch.tensor([clip_names.index("slow_walk")], dtype=torch.int64)
     else:
-        # Static planning provides a direction, not a fractional stride
-        # command. Normal movement is therefore the official walk token.
-        control["mode"] = torch.tensor([clip_names.index("walk")], dtype=torch.int64)
+        control["mode"] = torch.tensor(
+            [_locomotion_style_mode(clip_names, locomotion_style, fallback="walk")],
+            dtype=torch.int64,
+        )
 
 
 def _clone_control(control: dict) -> dict:
@@ -410,8 +459,9 @@ def _save_runtime(
     motionbricks_dir: Path,
     args: argparse.Namespace,
 ) -> Path:
-    qpos = np.stack(runtime.qpos).astype(np.float32)
-    positions, rotations = _convert_output(shared_agent, qpos, args.device)
+    qpos_model_raw = np.stack(runtime.qpos).astype(np.float32)
+    positions, rotations = _convert_output(shared_agent, qpos_model_raw, args.device)
+    qpos = qpos_model_raw.copy()
     origin = runtime.original_trajectory.origin_xy.astype(np.float32) * float(args.path_scale)
     times = np.arange(len(qpos), dtype=np.float32) / float(FPS)
     sampled_times = np.clip(times, 0.0, float(runtime.original_trajectory.duration))
@@ -425,6 +475,7 @@ def _save_runtime(
         "generator": "synchronized game-tick adapter using unmodified NVIDIA MotionBricks full inference",
         "runtime_mode": "realtime_tick_supervisor_v1",
         "agent_id": runtime.agent_id,
+        "locomotion_style": runtime.locomotion_style,
         "fps": FPS,
         "frames": len(qpos),
         "source_paths_json": str(paths_file),
@@ -437,6 +488,7 @@ def _save_runtime(
         "generated_chunks": int(runtime.generated_chunks),
         "root_lock_to_planned_path": False,
         "post_processing": False,
+        "terminal_output_lock": False,
         "tick_supervisor_speed_only": not bool(args.dynamic_light_turn),
         "tick_supervisor_heading_edits": bool(args.dynamic_light_turn),
         "dynamic_light_turn_angles_degrees": [float(value) for value in args.dynamic_light_turn_angles_degrees],
@@ -469,7 +521,7 @@ def _save_runtime(
         fps=np.asarray(FPS, dtype=np.int32),
         times=times,
         qpos=qpos,
-        qpos_model_raw=qpos,
+        qpos_model_raw=qpos_model_raw,
         qpos_world=np.column_stack([qpos[:, 0] + origin[0], qpos[:, 1] + origin[1], qpos[:, 2:]]).astype(np.float32),
         joint_names=joint_names,
         joint_parents=joint_parents,
@@ -560,6 +612,7 @@ def main() -> None:
             agent_id,
             minimum_radius=float(args.g1_minimum_radius_meters),
         )
+        locomotion_style = _load_agent_locomotion_style(paths_file, agent_id)
         runtimes[agent_id] = _create_runtime(
             shared_agent,
             raw_sources[agent_id],
@@ -567,6 +620,7 @@ def main() -> None:
             profile_id,
             radius,
             clearance,
+            locomotion_style,
             args,
         )
     static_map = StaticSafetyMap.from_paths_json(paths_file)
@@ -671,6 +725,7 @@ def main() -> None:
                 target_speed=float(debug["effective_desired_speed"]),
                 body_radius=float(runtime.body_radius),
                 is_stationary_obstacle=bool(runtime.arrived or str(debug["control_state"]) == "ARRIVE"),
+                locomotion_style=runtime.locomotion_style,
             )
             _deactivate(shared_agent, runtime)
 
@@ -680,6 +735,7 @@ def main() -> None:
             control, debug = nominal[agent_id]
             decision = decisions[agent_id]
             debug["agent_clip_names"] = list(shared_agent._clip_holder.CLIPS.keys())
+            debug["locomotion_style"] = runtime.locomotion_style
             _apply_tick_decision(control, debug, decision)
             _activate(shared_agent, runtime)
             requested_speed = float(

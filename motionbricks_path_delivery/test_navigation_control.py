@@ -485,7 +485,7 @@ class NavigationSafetyTests(unittest.TestCase):
         )
         self.assertLessEqual(result.nearest_index, 1)
 
-    def test_terminal_zone_enters_slow_walk_before_releasing_w(self):
+    def test_terminal_zone_slow_walk_when_coast_distance_is_not_enough(self):
         trajectory = self._line_trajectory("line", 1.0)
         controller = ClosedLoopPathController(
             trajectory,
@@ -495,8 +495,8 @@ class NavigationSafetyTests(unittest.TestCase):
             terminal_idle_speed_seconds=0.45,
         )
         slowing = controller.plan(
-            np.asarray([1.55, 0.0]),
-            1.55,
+            np.asarray([1.05, 0.0]),
+            1.05,
             actual_speed_mps=1.0,
             actual_velocity_xy=np.asarray([1.0, 0.0]),
             command_latency_seconds=0.25,
@@ -505,7 +505,7 @@ class NavigationSafetyTests(unittest.TestCase):
         self.assertEqual(slowing.state, "TERMINAL_SLOW")
         self.assertAlmostEqual(slowing.desired_speed, 0.55)
 
-    def test_terminal_release_uses_motion_direction_and_boundary_latency(self):
+    def test_terminal_release_uses_motion_direction_and_residual_coast(self):
         trajectory = self._line_trajectory("line", 1.0)
         controller = ClosedLoopPathController(
             trajectory,
@@ -517,15 +517,15 @@ class NavigationSafetyTests(unittest.TestCase):
             terminal_release_tolerance_meters=0.10,
         )
         released = controller.plan(
-            np.asarray([1.55, 0.0]),
-            1.55,
+            np.asarray([1.60, 0.0]),
+            1.60,
             actual_speed_mps=0.55,
             actual_velocity_xy=np.asarray([0.55, 0.0]),
             command_latency_seconds=0.25,
         )
         self.assertTrue(released.arrived)
         self.assertEqual(released.state, "ARRIVE")
-        self.assertGreater(released.terminal_predicted_stop_distance, 0.45)
+        self.assertAlmostEqual(released.terminal_predicted_stop_distance, 0.3475)
 
     def test_terminal_release_rejects_sideways_motion(self):
         trajectory = self._line_trajectory("line", 1.0)

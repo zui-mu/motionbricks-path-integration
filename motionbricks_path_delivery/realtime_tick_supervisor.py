@@ -33,6 +33,7 @@ class TickSafetyDecision:
     # turn into an idle wait.  The runner rotates the WASD-like directions by
     # this amount; it never edits a generated MotionBricks root trajectory.
     heading_offset_degrees: float = 0.0
+    locomotion_style: str = "walk"
 
 
 def _unit(vector: np.ndarray) -> np.ndarray:
@@ -87,7 +88,7 @@ class MultiAgentTickSupervisor:
         acceleration_per_second: float = 0.70,
         deceleration_per_second: float = 1.80,
         release_margin_meters: float = 0.12,
-        release_ticks: int = 12,
+        release_ticks: int = 4,
         static_map: StaticSafetyMap | None = None,
         static_extra_clearance_meters: float = 0.0,
         light_turn_enabled: bool = True,
@@ -100,7 +101,7 @@ class MultiAgentTickSupervisor:
         light_turn_trend_window_seconds: float = 0.35,
         light_turn_min_trend_gain_meters: float = 0.015,
         light_turn_max_lateral_deviation_meters: float = 0.45,
-        light_turn_hold_ticks: int = 16,
+        light_turn_hold_ticks: int = 8,
         stationary_obstacle_horizon_seconds: float = 2.8,
     ) -> None:
         self.tick_seconds = max(float(tick_seconds), 1e-3)
@@ -517,10 +518,8 @@ class MultiAgentTickSupervisor:
             return None
         _, turned, offset, blocker, clearance, required = min(valid, key=lambda item: item[0])
         self._light_turn_offsets[agent_id] = offset
-        self._light_turn_ticks[agent_id] = max(
-            self._light_turn_ticks.get(agent_id, 0),
-            self.light_turn_hold_ticks,
-        )
+        if not hold_only:
+            self._light_turn_ticks[agent_id] = self.light_turn_hold_ticks
         return turned, offset, blocker, clearance, required
 
     def step(
@@ -543,20 +542,31 @@ class MultiAgentTickSupervisor:
             effective_intent = intent
             heading_offset = 0.0
             light_turn_active = False
+            locomotion_style = str(getattr(intent, "locomotion_style", "walk"))
             blocker_is_stationary = (
                 blocker is not None
                 and blocker in accepted
                 and accepted[blocker][0].is_stationary_obstacle
             )
 
-            # Keep an already chosen sidestep stable for one MB control block
-            # when it remains safe.  It may still be dropped immediately if it
-            # becomes unsafe because another agent changes state.
-            held_turn = self._try_light_turn(
-                agent_id,
-                intent,
-                accepted,
-                hold_only=True,
+            # Keep an already chosen sidestep only while the ordinary straight
+            # command is still blocked.  Once the future prediction says the
+            # route is clear, immediately return to the static-path direction
+            # instead of dragging a stale heading offset through empty space.
+            should_hold_turn = (
+                self._light_turn_ticks.get(agent_id, 0) > 0
+                and wanted < 0.999
+                and blocker_is_stationary
+            )
+            held_turn = (
+                self._try_light_turn(
+                    agent_id,
+                    intent,
+                    accepted,
+                    hold_only=True,
+                )
+                if should_hold_turn
+                else None
             )
             if held_turn is not None:
                 effective_intent, heading_offset, blocker, clearance, required = held_turn
@@ -564,9 +574,10 @@ class MultiAgentTickSupervisor:
                 light_turn_active = True
                 self._light_turn_ticks[agent_id] -= 1
             elif blocker_is_stationary:
-                # Yielding is the normal solution for another moving person.
-                # A parked person will not clear the way, so try a small
-                # statically-safe sidestep before settling for slowdown/WAIT.
+                # Moving-person conflicts are resolved by priority yielding, regardless
+                # of whether the follower is walking or using walk_stealth.  Parked
+                # people are different: they will not clear the path, so a small
+                # statically-safe sidestep is the natural response.
                 light_turn = self._try_light_turn(
                     agent_id,
                     intent,
@@ -598,7 +609,7 @@ class MultiAgentTickSupervisor:
             if previous_target < 0.999 and safely_released:
                 clear_ticks = self._clear_ticks.get(agent_id, 0) + 1
                 self._clear_ticks[agent_id] = clear_ticks
-                if clear_ticks < self.release_ticks:
+                if clear_ticks < self.release_ticks and not light_turn_active:
                     wanted = previous_target
                     blocker = previous_blocker
             else:
@@ -606,17 +617,20 @@ class MultiAgentTickSupervisor:
 
             self._yield_targets[agent_id] = wanted
             self._yielding_to[agent_id] = blocker if wanted < 0.999 else None
-            previous_applied = self._applied_scales.get(agent_id, 1.0)
-            if wanted < previous_applied:
-                applied = max(
-                    wanted,
-                    previous_applied - self.deceleration_per_second * self.tick_seconds,
-                )
+            if light_turn_active:
+                applied = 1.0
             else:
-                applied = min(
-                    wanted,
-                    previous_applied + self.acceleration_per_second * self.tick_seconds,
-                )
+                previous_applied = self._applied_scales.get(agent_id, 1.0)
+                if wanted < previous_applied:
+                    applied = max(
+                        wanted,
+                        previous_applied - self.deceleration_per_second * self.tick_seconds,
+                    )
+                else:
+                    applied = min(
+                        wanted,
+                        previous_applied + self.acceleration_per_second * self.tick_seconds,
+                    )
             self._applied_scales[agent_id] = float(applied)
 
             command = _unit(effective_intent.movement_direction) * float(effective_intent.target_speed) * applied
@@ -649,6 +663,7 @@ class MultiAgentTickSupervisor:
                 required_clearance_meters=required,
                 motion_state=motion_state,
                 heading_offset_degrees=float(heading_offset),
+                locomotion_style=locomotion_style,
             )
 
         return result
